@@ -1,0 +1,120 @@
+import streamlit as st
+from typing import Tuple
+
+
+try:
+    from transformers import pipeline, Pipeline
+    TRANSFORMERS_AVAILABLE = True
+except Exception:
+    TRANSFORMERS_AVAILABLE = False
+
+
+from sklearn.feature_extraction.text import CountVectorizer
+from sklearn.naive_bayes import MultinomialNB
+
+
+SAMPLE_EMAILS = [
+    "Win a free iPhone, click here now",
+    "Your bank account has been compromised",
+    "Hi friend, are we meeting tomorrow?",
+    "Please find the attached project report",
+    "Update your password immediately",
+    "Team meeting scheduled for 3 PM"
+]
+SAMPLE_LABELS = [1, 1, 0, 0, 1, 0]  
+vectorizer = CountVectorizer()
+X = vectorizer.fit_transform(SAMPLE_EMAILS)
+fallback_model = MultinomialNB()
+fallback_model.fit(X, SAMPLE_LABELS)
+
+
+st.set_page_config(page_title="Phishing Email Detector (DL)", layout="centered")
+st.title(" Phishing Email Detector")
+st.write("This app uses a transformer model for text classification. If the transformer can't be loaded, it falls back to a simple Naive Bayes model.")
+
+
+use_transformer = st.checkbox("Use transformer model (requires internet & downloads)", value=True)
+email_text = st.text_area(" Paste email text to analyze", height=200)
+check_btn = st.button("Analyze")
+
+
+@st.cache_resource(show_spinner=False)
+def load_transformer_model(model_name: str = "mrm8488/bert-tiny-finetuned-sms-spam-detection") -> Tuple[Pipeline, str]:
+    """
+    Load a Hugging Face pipeline for text-classification.
+    Default model is a tiny SMS spam detector (works for demo).
+    Returns (pipeline, model_name)
+    """
+    pipe = pipeline("text-classification", model=model_name, truncation=True)
+    return pipe, model_name
+
+def transform_predict(pipe: "Pipeline", text: str):
+    """Return ('phishing'/'safe', score) using transformer pipeline output mapping."""
+    out = pipe(text[:1000])  
+    if not out:
+        return "unknown", 0.0
+    label = out[0].get("label", "").lower()
+    score = float(out[0].get("score", 0.0))
+    
+    if "spam" in label or "phish" in label or "scam" in label:
+        return "phishing", score
+    
+    if "ham" in label or "not_spam" in label or "safe" in label or "negative" in label:
+        return "safe", score
+   
+    return ("phishing" if score > 0.5 and "spam" in label else "safe"), score
+
+def fallback_predict(text: str):
+    """Predict with simple Naive Bayes fallback."""
+    feat = vectorizer.transform([text])
+    pred = fallback_model.predict(feat)[0]
+    
+    return ("phishing" if pred == 1 else "safe"), None
+
+
+if check_btn:
+    if email_text.strip() == "":
+        st.warning("Please enter some email text before analyzing.")
+    else:
+        st.info("Running analysis — this may take a moment if transformer loads the first time.")
+        got_transformer = False
+        if use_transformer and TRANSFORMERS_AVAILABLE:
+            try:
+                pipe, model_name = load_transformer_model()
+                st.caption(f"Using transformer model: {model_name}")
+                label, score = transform_predict(pipe, email_text)
+                got_transformer = True
+            except Exception as e:
+                st.warning(f"Transformer model failed to load or run: {e}. Falling back to Naive Bayes.")
+                label, score = fallback_predict(email_text)
+        else:
+            if use_transformer and not TRANSFORMERS_AVAILABLE:
+                st.warning("Transformers library not installed or import failed. Using fallback model.")
+            label, score = fallback_predict(email_text)
+
+        
+        if label == "phishing":
+            if score is not None:
+                st.error(f" Predicted: PHISHING (confidence {score:.2f})")
+            else:
+                st.error(" Predicted: PHISHING (fallback model)")
+            st.markdown("**Why?** The model found language patterns common in phishing (e.g., urgency, offers, requests to update credentials).")
+        elif label == "safe":
+            if score is not None:
+                st.success(f" Predicted: SAFE (confidence {score:.2f})")
+            else:
+                st.success("Predicted: SAFE (fallback model)")
+        else:
+            st.info("Result unclear — model returned no confident label.")
+
+        
+        st.subheader("Features / Hints")
+        words = [w.lower() for w in email_text.split() if len(w) > 2][:30]
+        suspicious_keywords = {"win", "free", "click", "password", "account", "compromised", "urgent", "verify", "update", "bank"}
+        found = [w for w in words if any(k in w for k in suspicious_keywords)]
+        if found:
+            st.write("Suspicious-looking words found:", found)
+        else:
+            st.write("No obvious suspicious keywords detected in short sample.")
+
+        st.caption("Note: This is an educational demo. Real phishing detection requires larger labeled datasets, feature engineering, and production evaluation.")
