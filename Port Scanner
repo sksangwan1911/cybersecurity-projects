@@ -1,0 +1,66 @@
+import streamlit as st
+import socket
+from concurrent.futures import ThreadPoolExecutor, as_completed
+import time
+
+st.set_page_config(page_title="Port Scanner")
+st.title(" Port Scanner ")
+
+st.warning("Only scan systems you own or have explicit permission to test.")
+
+with st.form("scanner_form"):
+    target = st.text_input("Target IP / Hostname", value="127.0.0.1")
+    port_range = st.text_input("Port range (start-end)", value="1-1024")
+    threads = st.number_input("Threads (parallel scans)", min_value=1, max_value=200, value=100)
+    allow_remote = st.checkbox("I have permission to scan remote host (check if NOT localhost)", value=False)
+    submit = st.form_submit_button("Start Scan")
+
+def is_valid_range(r):
+    try:
+        s,e = r.split("-")
+        s = int(s.strip()); e = int(e.strip())
+        return 1 <= s <= e <= 65535
+    except:
+        return False
+
+def scan_port(host, port, timeout=1.0):
+    try:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        sock.settimeout(timeout)
+        result = sock.connect_ex((host, port))
+        sock.close()
+        return port, (result == 0)
+    except Exception:
+        return port, False
+
+if submit:
+    if not is_valid_range(port_range):
+        st.error("Invalid port range. Use format start-end (e.g., 1-1024).")
+    elif (target not in ("127.0.0.1", "localhost")) and not allow_remote:
+        st.error("Remote host scanning not allowed unless you check the permission box.")
+    else:
+        start_port, end_port = map(int, port_range.split("-"))
+        st.info(f"Scanning {target} ports {start_port} to {end_port} with {threads} threads...")
+        start_time = time.time()
+        open_ports = []
+
+        ports = list(range(start_port, end_port + 1))
+        with ThreadPoolExecutor(max_workers=int(threads)) as executor:
+            futures = {executor.submit(scan_port, target, p): p for p in ports}
+            progress = st.progress(0)
+            total = len(futures)
+            done = 0
+            for fut in as_completed(futures):
+                port, is_open = fut.result()
+                done += 1
+                progress.progress(int(done/total * 100))
+                if is_open:
+                    open_ports.append(port)
+
+        elapsed = time.time() - start_time
+        if open_ports:
+            st.success(f"Open ports on {target}: {open_ports}")
+        else:
+            st.info("No open ports found in the scanned range.")
+        st.write(f"Scan finished in {elapsed:.2f} seconds.")
+        st.caption("This scanner attempts TCP connect on each port (connect scan). It is intentionally simple for learning.")
